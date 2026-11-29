@@ -49,10 +49,6 @@ def load_notes() -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
-def save_notes(notes: list[dict[str, Any]]) -> None:
-    NOTES_FILE.write_text(yaml.safe_dump(notes, allow_unicode=True), encoding="utf-8")
-
-
 @tool(
     name="notes_list",
     description="List note titles and tags from the local notes file. Read-only.",
@@ -87,7 +83,7 @@ def notes_append(title: str, tag: str = "untagged") -> str:
         raise ValueError("title is required")
     notes = load_notes()
     notes.append({"title": title.strip(), "tag": tag})
-    save_notes(notes)
+    NOTES_FILE.write_text(yaml.safe_dump(notes, allow_unicode=True), encoding="utf-8")
     return f"appended: {title}"
 
 
