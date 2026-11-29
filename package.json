@@ -1,0 +1,14 @@
+{
+  "name": "mcp-notes-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal MCP notes server used to exercise dependency auditing",
+  "scripts": {
+    "start": "node cli.mjs"
+  },
+  "dependencies": {
+    "minimist": "^1.2.0",
+    "node-fetch": "^2.6.0"
+  }
+}
