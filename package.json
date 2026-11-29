@@ -1,6 +1,6 @@
 {
   "name": "mcp-notes-server",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Minimal MCP notes server used to exercise repository auditing",
@@ -8,7 +8,7 @@
     "start": "node cli.mjs"
   },
   "dependencies": {
-    "minimist": "^1.2.8",
-    "node-fetch": "^2.6.7"
+    "minimist": "^1.2.0",
+    "node-fetch": "^2.6.0"
   }
 }
