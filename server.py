@@ -1,7 +1,8 @@
 """Minimal MCP (stdio, JSON-RPC 2.0) notes server.
 
-示例仓库的一部分：用于给 MCP Audit 提供真实的「MCP 服务器」形态，
-让依赖检查（requirements.txt / package-lock.json）有对应的使用方。
+每个工具的元数据（description / annotations / inputSchema）用 @tool 装饰器声明，
+且与实际行为保持一致：纯读操作标 readOnlyHint，写操作标 destructiveHint 并在
+描述里说明会写入哪个文件。
 """
 
 from __future__ import annotations
@@ -9,76 +10,131 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
 NOTES_FILE = Path(__file__).with_name("notes.yaml")
 
-TOOLS = [
-    {
-        "name": "notes_list",
-        "description": "列出当前笔记的标题与标签。",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        "annotations": {"readOnlyHint": True, "destructiveHint": False},
-    },
-    {
-        "name": "notes_append",
-        "description": "向笔记文件追加一条记录。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"title": {"type": "string"}, "tag": {"type": "string"}},
-            "required": ["title"],
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": False, "destructiveHint": False},
-    },
-]
+_REGISTRY: dict[str, dict[str, Any]] = {}
+
+
+def tool(
+    *,
+    name: str,
+    description: str,
+    annotations: dict[str, bool],
+    input_schema: dict[str, Any] | None = None,
+) -> Callable[[Callable[..., str]], Callable[..., str]]:
+    """注册一个 MCP 工具，并保留其可审计的声明式元数据。"""
+
+    def register(func: Callable[..., str]) -> Callable[..., str]:
+        _REGISTRY[name] = {
+            "name": name,
+            "description": description,
+            "annotations": annotations,
+            "inputSchema": input_schema
+            or {"type": "object", "properties": {}, "additionalProperties": False},
+            "handler": func,
+        }
+        return func
+
+    return register
 
 
 def load_notes() -> list[dict[str, Any]]:
     if not NOTES_FILE.exists():
         return []
-    # 用 safe_load：加载配置不需要构造任意对象。
     data = yaml.safe_load(NOTES_FILE.read_text(encoding="utf-8")) or []
     return data if isinstance(data, list) else []
 
 
-def call_tool(name: str, arguments: dict[str, Any]) -> str:
-    if name == "notes_list":
-        notes = load_notes()
-        return "\n".join(f"- {note.get('title', '?')} [{note.get('tag', 'untagged')}]" for note in notes) or "(空)"
-    if name == "notes_append":
-        title = str(arguments.get("title", "")).strip()
-        if not title:
-            raise ValueError("title is required")
-        note = {"title": title, "tag": str(arguments.get("tag", "untagged"))}
-        notes = load_notes() + [note]
-        NOTES_FILE.write_text(yaml.safe_dump(notes, allow_unicode=True), encoding="utf-8")
-        return f"appended: {title}"
-    raise ValueError(f"unknown tool: {name}")
+def save_notes(notes: list[dict[str, Any]]) -> None:
+    NOTES_FILE.write_text(yaml.safe_dump(notes, allow_unicode=True), encoding="utf-8")
+
+
+@tool(
+    name="notes_list",
+    description="List note titles and tags from the local notes file. Read-only.",
+    annotations={"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+)
+def notes_list() -> str:
+    notes = load_notes()
+    if not notes:
+        return "(empty)"
+    return "\n".join(f"- {note.get('title', '?')} [{note.get('tag', 'untagged')}]" for note in notes)
+
+
+@tool(
+    name="notes_append",
+    description=(
+        "Append one note entry. This will write the entry into the local notes file "
+        "and leave every existing entry untouched."
+    ),
+    annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
+    input_schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "maxLength": 200},
+            "tag": {"type": "string", "maxLength": 40},
+        },
+        "required": ["title"],
+        "additionalProperties": False,
+    },
+)
+def notes_append(title: str, tag: str = "untagged") -> str:
+    if not title.strip():
+        raise ValueError("title is required")
+    notes = load_notes()
+    notes.append({"title": title.strip(), "tag": tag})
+    save_notes(notes)
+    return f"appended: {title}"
+
+
+def _public_tools() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": item["name"],
+            "description": item["description"],
+            "inputSchema": item["inputSchema"],
+            "annotations": item["annotations"],
+        }
+        for item in _REGISTRY.values()
+    ]
 
 
 def handle(request: dict[str, Any]) -> dict[str, Any]:
     method = request.get("method")
     request_id = request.get("id")
+
     if method == "initialize":
         result: Any = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "mcp-notes-server", "version": "1.0.0"},
+            "serverInfo": {"name": "mcp-notes-server", "version": "1.1.0"},
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": _public_tools()}
     elif method == "tools/call":
         params = request.get("params") or {}
-        try:
-            text = call_tool(str(params.get("name")), params.get("arguments") or {})
-            result = {"content": [{"type": "text", "text": text}], "isError": False}
-        except Exception as exc:  # noqa: BLE001 - 需要把错误送回客户端
-            result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        name = str(params.get("name"))
+        arguments = params.get("arguments") or {}
+        entry = _REGISTRY.get(name)
+        if entry is None:
+            result = {"content": [{"type": "text", "text": f"unknown tool: {name}"}], "isError": True}
+        else:
+            try:
+                text = entry["handler"](**arguments)
+                result = {"content": [{"type": "text", "text": text}], "isError": False}
+            except Exception as exc:  # noqa: BLE001 - 需要把错误送回客户端
+                result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     else:
-        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": "Method not found"},
+        }
+
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
